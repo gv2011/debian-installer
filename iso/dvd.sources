@@ -1,8 +1,0 @@
-# Debian 13 as released, without later updates: the package versions of the DVD
-# image. The build takes the additional packages from here.
-
-Types: deb
-URIs: http://deb.debian.org/debian
-Suites: trixie
-Components: main non-free-firmware
-Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg
