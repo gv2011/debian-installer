@@ -1,1 +1,8 @@
+/.settings/
+/cache/
+/log/
+/out/
 /.project
+/debian-installer-v0.zip
+/installer.conf
+/password.txt

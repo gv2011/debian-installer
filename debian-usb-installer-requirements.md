@@ -1,29 +1,41 @@
 # Requirements: unattended Debian installation from a USB stick
 
-Status: 2026-12-26. Nothing described here has been tested.
+Status: 2026-12-27. For what is implemented and tested, see [implementation-status.md](implementation-status.md).
 
 "Must" marks a requirement. "Nice to have" marks something to include only if it costs little effort.
 
+## Terms
+
+| Term            | Meaning                                                                                                                                                    |
+|-----------------|------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| User            | The person who installs Debian on a target system.                                                                                                         |
+| Controller      | The computer on which the user builds the installer image, and from which the user later carries out the setup, the verification and the cleanup over SSH. |
+| Target system   | The computer on which the user installs Debian, including the software that runs on it, be that its BIOS or Debian.                                        |
+| Target OS       | The Debian installed on the target system.                                                                                                                 |
+| Installer image | The file that contains the Debian installer and our files, and is copied to the USB stick.                                                                 |
+| Installation    | The whole process, from preparing the target system until cleanup has succeeded.                                                                           |
+| Setup script    | Our script that the user starts on the controller at the beginning of phase 2.                                                                             |
+| Phase           | One of the three parts of the installation, defined in [boots-and-phases.md](boots-and-phases.md).                                                         |
+
 ## 1. Goal
 
-A person inserts a USB stick into a machine and triggers a reboot. Debian is installed without keyboard, screen or further input. The machine powers off when the installation has finished successfully.
+The user inserts a USB stick into a target system and reboots it. The Debian installer then installs the target OS without keyboard, screen or further input. After that, the user starts the setup script, verification and cleanup on the controller.
 
 ## 2. Guiding rule
 
-The installation delivers only what is needed to reach the machine and to install software in the standard Debian way. Deviate from this only if following it would cost a large effort. If in doubt, choose the standard Debian installation behaviour and add no software.
+The installation delivers only what is needed to reach the target system and to install software in the standard Debian way. Deviate from this only if following it would cost a large effort. If in doubt, choose the standard Debian installation behaviour and add no software.
 
 ## 3. Scope
 
-**In scope:** building the installation image, BIOS/UEFI setup (separate section), OS installation, a cleanup step.
+**In scope:** building the installer image, BIOS/UEFI setup (separate section), OS installation, a setup script, a verification script, a cleanup step.
 
 **Out of scope:**
 - Installing application software (for example Git, Java, Claude Code).
-- Automated verification.
-- Automated control from the host (the Windows machine).
+- Automated control by the controller.
 - Messages written for end users, and machine-readable output.
-- Legacy BIOS boot, ARM, machines with more than one internal disk.
+- Legacy BIOS boot, ARM, target systems with more than one internal disk.
 
-## 4. Target hardware
+## 4. Target systems
 
 - Must: x86_64 PCs with UEFI and one internal disk.
 - Must be tested on: HP t630 thin client.
@@ -31,130 +43,123 @@ The installation delivers only what is needed to reach the machine and to instal
 
 ## 5. Image build
 
-- Must: a build script runs in a Debian 13 ("trixie", stable at the time of writing) container. The host is Windows with WSL and Rancher Desktop. Assumption: Rancher Desktop is configured so that `docker` commands work.
+- Must: a build script runs in a Debian 13 ("trixie", stable at the time of writing) container. The controller runs Windows with WSL and Rancher Desktop. Assumption: Rancher Desktop is configured so that `docker` commands work.
+- The build uses disc 1 of the DVD set of the latest Debian 13 release, so that the Debian installer finds its packages on the stick.
 - Writing the finished image to the stick may happen on Windows.
 - Building may use the internet.
-- Must: everything the installation needs is on the stick, including required hardware firmware.
+- Must: everything phase 1 needs is on the stick, including required hardware firmware.
 
 ### Configuration file (input to the build)
 
-| Parameter | Required | Default |
-|---|---|---|
-| SSH public key of the user | yes | none |
-| Hostname | no | nice to have: `deb-<random>`; otherwise `debian` (assumption) |
-| Keyboard layout | no, and supporting it is optional | US |
-| Temporary `root` password (stored as a hash) | no | none, so no password login. A strong password is assumed. |
+| Parameter                                    | Required                          | Default                                                            |
+|----------------------------------------------|-----------------------------------|--------------------------------------------------------------------|
+| SSH public key of the user                   | yes                               | none                                                               |
+| Hostname                                     | no                                | nice to have: `deb-<random>`; otherwise `debian` (assumption)      |
+| Keyboard layout                              | no, and supporting it is optional | US                                                                 |
+| Temporary `root` password (stored as a hash) | no                                | a random password that nobody knows. A strong password is assumed. |
 
 Fixed settings: language English only, time zone UTC.
 
 ## 6. BIOS/UEFI setup (manual, once per machine)
 
 - A keyboard and screen may be used.
-- Boot in UEFI mode, USB before the internal disk.
+- Boot in UEFI mode, USB before the internal disk of the target system.
 - Secure Boot is not a requirement. Choose whichever setting makes the build and installation easier.
-- Must: with this boot order, inserting the stick and rebooting starts the installation, regardless of what is on the internal disk.
-- Before a reinstallation, the user checks the boot order and corrects it if necessary (the installed Debian may have put itself first). Keyboard and screen may be used for this.
+- Must: with this boot order, inserting the stick and rebooting starts the installation, regardless of what is on the internal disk of the target system.
+- Before a reinstallation, the user changes the boot order back to USB first, because the target OS puts itself first. Keyboard and screen may be used for this.
 
 ## 7. Installation
 
 - Must: start automatically from the stick's boot menu.
-- Must: erase the internal disk without asking. This is intended.
-- Must: never select the USB stick as the target disk.
+- Must: erase the internal disk of the target system without asking. This is intended.
+- Must: never select the USB stick as the disk to install on.
 - Partitioning: all files in one partition (the Debian installer's scheme of that name).
 - Must: with more than one internal disk, stop without erasing anything and report the reason (see "Debugging").
-- Must: need no server and no internet access.
-- Must: power off after successful completion of both parts, and only then. This is the signal that the stick can be removed.
-- Once the machine has powered off, switching it on again with the stick still in installs again.
+- Must: the Debian installer needs no server and no internet access. Phase 2 needs internet access.
+- Must: phase 1 contains only what cannot wait until SSH is available.
 - Must: use standard Debian installer functions wherever possible.
-- Must: part 1 is very reliable on tested hardware, first of all the HP t630. Part 2 may carry more risk (parts: see below).
+- Must: phase 1 is very reliable on tested hardware, first of all the HP t630. Phase 2 may carry more risk.
 
-### Boots and parts
+### Boots and phases
 
-| Boot | What runs | Triggered by | SSH |
-|---|---|---|---|
-| 1 | Installer from the stick | The user, rebooting with the stick inserted | Not available |
-| 2 | Installed system, for the first time; stick still inserted. Ends by powering off. | The installer | Available once the SSH server has started |
-| 3 | Installed system | The user, pressing the power button after removing the stick | Available |
+The boots and phases of the installation are defined in [boots-and-phases.md](boots-and-phases.md).
 
-The installation has two parts. The dividing line is the moment SSH login with the configured key becomes possible, during boot 2.
-
-| Part | From | To | Content | Access for debugging |
-|---|---|---|---|---|
-| 1 | Start of boot 1 | SSH login with the key is possible in boot 2 | Standard Debian installation, SSH server and key, then the normal Debian startup. No own steps during the startup of boot 2. Kept short and conservative. | Screen and keyboard only |
-| 2 | SSH login with the key is possible | Power-off at the end of boot 2 | Everything that can be done later: security updates, `unattended-upgrades`, further settings | SSH and logs |
-
-- Must: the installer writes the public key to disk during boot 1, so that SSH accepts it as soon as the SSH server starts.
-- Must: none of the steps of part 2 starts before SSH login with the key is possible.
-- Must: exactly one reboot, between boot 1 and boot 2.
-- Must: that reboot starts the installed system although the stick is still inserted and first in the boot order. Otherwise the installation would repeat endlessly.
-- Preferred solution: the installer sets the UEFI variable `BootNext` ("start from this device next time only") to the internal disk. The configured boot order stays unchanged.
-- Fallback, if `BootNext` does not work on the t630: a marker on the internal disk that makes the stick start the installed system. Cleanup removes the marker. Until then the stick does not reinstall this machine, and the documentation must say so.
+- Must: the Debian installer writes the public key to disk in boot 2, so that SSH accepts it as soon as the SSH server starts.
+- Must: no own step runs during the startup of the target OS. The user starts the setup script on the controller, once SSH login is possible.
+- Must: the Debian installer ends with a reboot (boot 3), and that reboot starts the target OS although the stick is still inserted. The stick can be removed at any time from boot 3 on.
+- The installer relies on Debian putting its own entry first in the UEFI boot order. It does nothing else for this.
+- Accepted risk: on a target system where this fails, the reboot starts the stick again and the installation repeats endlessly, erasing the disk each time. Removing the stick ends the loop.
 
 ### Debugging
 
 Debuggability is important. The installation is unattended, so the reader of logs and errors is mostly a developer who is fixing the installer.
 
-- No SSH access during the installer (boot 1). This is accepted.
-- Must: SSH is available as early as possible in boot 2.
-- Must: the logs of boot 1 and of part 2 are readable over SSH during part 2.
-- Must: if part 2 fails, the machine stays on, SSH stays available and the reason is in the log.
-- Must: if part 1 fails or stops on purpose, the machine stays on. The reason can be read with a screen and keyboard; in boot 1 the running installer offers a command shell on a second console (Alt+F2).
+- No SSH access while the Debian installer runs (boot 2). This is accepted.
+- Must: SSH is available as early as possible in boot 3.
+- Must: the logs of the Debian installer are readable over SSH during phase 2.
+- Must: if the setup script fails, it does not reboot, shows the reason on the controller, and can be started again.
+- Must: if the Debian installer fails or stops on purpose, the target system stays on. The reason can be read with a screen and keyboard; in boot 2 the running installer offers a command shell on a second console (Alt+F2).
 - The temporary password, if configured, is a fallback over SSH for the case that login with the key does not work.
 - Must: scripts stay small, with minimal messages.
-- Must: how to use the installer and how to debug it is described in documentation outside the scripts, including after how many minutes without power-off to check. That number is set after the first test installations.
+- Must: how to use the installer and how to debug it is described in documentation outside the scripts, including after how many minutes without SSH access to check. That number is set after the first test installations.
 
 ### Network
 
 - Wired Ethernet, address by DHCP.
-- Nice to have: installation and SSH work in a local network without internet access.
-- The user finds the machine's address in the router's device list.
+- The local network resolves the host name of the target system.
+- Phase 2 needs internet access.
+- The user finds the target system's address in the router's device list.
 
-## 8. Installed system
+## 8. Target OS
 
 - Must: Debian base system and SSH server. The "standard system utilities" selection is left out.
 - Must: `ca-certificates`.
-- Must: `apt` configured with Debian's package sources, also after an installation without internet access.
-- Must: `unattended-upgrades` installed and enabled for security updates.
-- Must: if the internet is reachable during installation, install available security updates; if not, continue without failing.
+- Must: the setup script configures `apt` with Debian's package sources.
+- Must: the setup script installs `unattended-upgrades` and enables it for security updates.
+- Must: `unattended-upgrades` keeps Debian's default choice of updates: security updates and point releases.
+- Must: if an update requires a reboot, `unattended-upgrades` reboots the target system at 03:00 UTC without asking. This deviates from the Debian default, because a kernel security fix takes effect only after a reboot.
+- Must: the user can run the build, setup, verification and cleanup scripts again.
+- Must: the setup script installs the available security updates. Without access to Debian's servers, the setup script fails, and the user can start it again.
 - Must: `root` login over SSH with the configured key.
 - Must: if the temporary `root` password is configured, it allows `root` login at the keyboard and over SSH, from the first boot until cleanup.
-- Must: without a configured temporary password, password login over SSH is disabled from the first boot.
+- Must: without a configured temporary password, `root` has a random password that nobody knows, until cleanup.
 - Must: after cleanup there are no usable passwords and password login over SSH is disabled.
 - Must: `sudo` is not installed.
 - Nice to have: the SSH server has exactly one host key, RSA with 4096 bits, so that little has to be transferred to give a new installation the same identity.
 - A normal (non-root) user is optional. If created, it uses the same key.
 - Must: nothing added only for the installation remains after cleanup (section 10).
 
-## 9. Verification (manual)
+## 9. Verification
 
-After unplugging the stick, the user presses the power button and checks the system. Suggested checks:
+After boot 4, the user starts a verification script on the controller. It checks the target system over SSH and changes nothing on it. It works before and after cleanup. It includes these checks:
 
 - SSH login with the key works.
 - `sudo` is not installed.
-- `apt update` succeeds (needs internet).
+- Debian's package sources are configured.
 - `unattended-upgrades` is active.
+- The setup script succeeded.
 
 ## 10. Cleanup
 
 - Separate step after verification, which the user may delay or skip for debugging.
-- Must: the user starts it once from the host; it then runs without further input. A script or program on the host may send several commands over SSH.
-- Scripts may be stored on the machine temporarily; cleanup removes them.
+- Must: the user starts it once on the controller; it then runs without further input. A script or program on the controller may send several commands over SSH.
+- Scripts may be stored on the target system temporarily; cleanup removes them.
 - Removes the installation logs (including `/var/log/installer`) and any other installation-only files.
-- Disables the temporary `root` password and password login over SSH.
-- Removes the marker, if the fallback solution is used.
+- Removes the `root` password and disables password login over SSH.
 - Afterwards, password login is refused.
 
 ## 11. Future goals (not in scope now)
 
-- Automate verification.
-- Pass existing SSH host keys in through the configuration file, so that a reinstalled machine keeps its identity.
-- Automate control from the host, with a person only plugging and unplugging the stick and pressing the power button. Messages for people can be added as a layer there.
+- Build the system ourselves instead of using the DVD image, so that all security updates are installed before the target system is connected to the internet.
+- Support Debian 14.
+- Start the verification without a person.
+- Pass existing SSH host keys in through the configuration file, so that a reinstalled target system keeps its identity.
+- Automate the work of the controller, with the user only plugging and unplugging the stick and pressing the power button. Messages for people can be added as a layer there.
 - Make the output of scripts and logs machine-readable.
-- The controller on the host watches the installation: it tries to connect over SSH, detects the start of part 2 and then monitors the logs. A successful connection alone does not identify part 2, because SSH also answers in boot 3, and possibly from a system that was on the machine before boot 1.
+- A program on the controller watches the installation: it tries to connect over SSH, detects the start of phase 2 and then starts the setup script. A successful connection alone does not identify phase 2, because SSH also answers in boot 4, and possibly from an operating system that was on the target system before boot 2.
 - Implement as much of the logic in Java as possible.
 
 ## 12. Open technical points
 
-1. **`BootNext` on the t630.** Test whether the firmware honours it. If not, use the marker (section 7).
-2. **Boot order after installation.** The Debian installer normally puts its own entry first in the UEFI boot order. Test on the t630 whether this happens; section 6 covers it with a manual check.
-3. **Changed SSH host key.** For now, after a reinstallation, remove the old key on the host (`ssh-keygen -R <address>`).
+1. **Boot order after installation.** On the HP t630, Debian put itself first (seen once, 2026-12-26).
+2. **Changed SSH host key.** For now, after a reinstallation, remove the old key on the controller (`ssh-keygen -R <address>`).
